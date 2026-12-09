@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schelling Point: a pass-and-play coordination game</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --ink:#eef0f4; --muted:#8a91a0; --accent:#f5b83d; --accent2:#5ec8a8; --line:#2a2f3a; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--ink);
+         font:16px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+         display:flex; justify-content:center; padding:32px 16px; }
+  main { width:100%; max-width:560px; }
+  h1 { font-size:28px; margin:0 0 4px; letter-spacing:-.02em; }
+  h1 span { color:var(--accent); }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:24px; margin-bottom:16px; }
+  .prompt { font-size:22px; font-weight:600; margin:0 0 6px; letter-spacing:-.01em; }
+  .meta { color:var(--muted); font-size:14px; margin:0 0 16px; }
+  input[type=text] { width:100%; padding:12px 14px; font-size:17px; border-radius:10px; border:1px solid var(--line);
+         background:#10131a; color:var(--ink); outline:none; }
+  input[type=text]:focus { border-color:var(--accent); }
+  button { font:inherit; font-weight:600; border:0; border-radius:10px; padding:12px 18px; cursor:pointer;
+         background:var(--accent); color:#1a1405; }
+  button.ghost { background:transparent; color:var(--muted); border:1px solid var(--line); }
+  button:disabled { opacity:.4; cursor:default; }
+  .row { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+  .chip { background:#10131a; border:1px solid var(--line); border-radius:999px; padding:4px 10px; font-size:14px; }
+  .chip b { color:var(--accent); cursor:pointer; margin-left:6px; }
+  .bar { margin:10px 0; }
+  .bar .label { display:flex; justify-content:space-between; font-size:15px; }
+  .bar .label small { color:var(--muted); }
+  .bar .track { height:10px; background:#10131a; border-radius:6px; overflow:hidden; margin-top:4px; }
+  .bar .fill { height:100%; background:var(--accent2); width:0; transition:width .6s ease; }
+  .bar.top .fill { background:var(--accent); }
+  .note { color:var(--muted); font-size:14px; border-left:3px solid var(--accent); padding-left:10px; margin-top:16px; }
+  table { width:100%; border-collapse:collapse; }
+  td { padding:8px 0; border-bottom:1px solid var(--line); }
+  td:last-child { text-align:right; font-weight:600; }
+  .big { font-size:40px; text-align:center; margin:8px 0; }
+  .hidden { display:none; }
+  footer { color:var(--muted); font-size:13px; text-align:center; margin-top:24px; }
+  footer a { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Schelling <span>Point</span></h1>
+  <p class="sub">Answer without talking. You score when your answer matches someone else's.</p>
+  <div id="app"></div>
+  <footer>Named after Thomas Schelling's focal points (<i>The Strategy of Conflict</i>, 1960).</footer>
+</main>
+
+<script>
+const PROMPTS = [
+  { q: "Pick a number from 1 to 10.", note: "Players often skip the endpoints and land on 7 or 3." },
+  { q: "Heads or tails?", note: "In Schelling's own informal tests, most people picked heads. It's the default one says first." },
+  { q: "You must meet a stranger in New York City tomorrow. You can't communicate. Where do you go?", note: "Schelling's classic: most of his respondents picked Grand Central Terminal." },
+  { q: "Same stranger, same city. What time?", note: "Schelling's respondents converged almost unanimously on noon." },
+  { q: "Name a color.", note: "Primary colors dominate, especially red and blue." },
+  { q: "Name a fruit.", note: "Apple is the usual focal fruit." },
+  { q: "Pick a letter of the alphabet.", note: "First letters (A) and salient ones (X, Z) attract people." },
+  { q: "Pick a positive whole number. Any size.", note: "With no upper bound, 1 is the obvious place to coordinate." },
+  { q: "Pick a day of the week.", note: "Day one, or the day everyone looks forward to?" },
+  { q: "Name an animal.", note: "Dogs and cats compete for the top spot." },
+  { q: "Pick a playing card.", note: "The ace of spades is the most famous card in the deck." },
+  { q: "You and a friend are separated on your campus with dead phones. Where do you meet?", note: "Every campus has one landmark everyone knows. Did your group find it?" },
+];
+
+const ALIASES = {
+  "grand central":"grand central terminal","grand central station":"grand central terminal",
+  "12":"noon","12pm":"noon","12:00":"noon","12:00pm":"noon","midday":"noon",
+  "head":"heads","tail":"tails","h":"heads","t":"tails",
+  "one":"1","two":"2","three":"3","four":"4","five":"5","six":"6","seven":"7","eight":"8","nine":"9","ten":"10",
+  "dog":"dog","dogs":"dog","cat":"cat","cats":"cat","apples":"apple",
+  "ace of spade":"ace of spades","as":"ace of spades",
+};
+function norm(s) {
+  let t = s.toLowerCase().trim().replace(/[.!?,'"]/g,"").replace(/\s+/g," ").replace(/^(the|a|an) /,"");
+  t = t.replace(/ ?(am|pm)$/, m => m.trim());
+  return ALIASES[t] || t;
+}
+
+const S = { players: [], rounds: 5, order: [], r: 0, turn: 0, answers: [], scores: {} };
+const app = document.getElementById("app");
+const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const shuffle = a => a.map(x=>[Math.random(),x]).sort((p,q)=>p[0]-q[0]).map(p=>p[1]);
+
+function setup() {
+  app.innerHTML = `
+    <div class="card">
+      <p class="prompt">Who's playing?</p>
+      <p class="meta">Add 2 to 10 players. Pass one phone around.</p>
+      <div class="row" style="margin-top:0">
+        <input type="text" id="name" placeholder="Player name" style="flex:1" maxlength="20">
+        <button id="add">Add</button>
+      </div>
+      <div class="chips" id="chips"></div>
+      <p class="meta" style="margin:16px 0 6px">Rounds</p>
+      <div class="row" style="margin-top:0" id="rounds"></div>
+      <div class="row"><button id="start" disabled>Start game</button></div>
+    </div>
+    <div class="card"><p class="meta" style="margin:0">
+      <b style="color:var(--ink)">How it works.</b> Each round shows a question with no right answer.
+      Everyone answers in secret. You get a point for every other player who gave the same answer.
+      The goal isn't to be clever. It's to guess what everyone else will guess.</p></div>`;
+  const name = document.getElementById("name");
+  const draw = () => {
+    document.getElementById("chips").innerHTML = S.players.map((p,i)=>
+      `<span class="chip">${esc(p)}<b data-i="${i}">×</b></span>`).join("");
+    document.getElementById("start").disabled = S.players.length < 2;
+    document.getElementById("rounds").innerHTML = [3,5,8,12].map(n =>
+      `<button class="${n===S.rounds?"":"ghost"}" data-n="${n}">${n}</button>`).join("");
+  };
+  const add = () => { const v = name.value.trim();
+    if (v && S.players.length < 10 && !S.players.includes(v)) S.players.push(v);
+    name.value = ""; name.focus(); draw(); };
+  document.getElementById("add").onclick = add;
+  name.onkeydown = e => { if (e.key === "Enter") add(); };
+  app.onclick = e => {
+    if (e.target.dataset.i !== undefined) { S.players.splice(+e.target.dataset.i,1); draw(); }
+    if (e.target.dataset.n) { S.rounds = +e.target.dataset.n; draw(); }
+  };
+  document.getElementById("start").onclick = () => {
+    app.onclick = null;
+    S.order = shuffle(PROMPTS).slice(0, S.rounds);
+    S.players.forEach(p => S.scores[p] = 0);
+    S.r = 0; startRound();
+  };
+  draw(); name.focus();
+}
+
+function startRound() { S.turn = 0; S.answers = []; handoff(); }
+
+function handoff() {
+  const p = S.players[S.turn];
+  app.innerHTML = `<div class="card" style="text-align:center">
+    <p class="meta">Round ${S.r+1} of ${S.order.length}</p>
+    <p class="prompt">Pass the phone to ${esc(p)}</p>
+    <p class="meta">Nobody else looks!</p>
+    <div class="row" style="justify-content:center"><button id="go">I'm ${esc(p)}, show me</button></div></div>`;
+  document.getElementById("go").onclick = ask;
+}
+
+function ask() {
+  const p = S.players[S.turn], P = S.order[S.r];
+  app.innerHTML = `<div class="card">
+    <p class="meta">Round ${S.r+1} of ${S.order.length} · ${esc(p)}</p>
+    <p class="prompt">${P.q}</p>
+    <p class="meta">Match as many people as you can.</p>
+    <input type="text" id="ans" autocomplete="off" maxlength="60" placeholder="Your answer">
+    <div class="row"><button id="lock" disabled>Lock it in</button></div></div>`;
+  const a = document.getElementById("ans"), b = document.getElementById("lock");
+  a.oninput = () => b.disabled = !a.value.trim();
+  a.onkeydown = e => { if (e.key === "Enter" && a.value.trim()) b.click(); };
+  b.onclick = () => {
+    S.answers.push({ p, raw: a.value.trim(), key: norm(a.value) });
+    S.turn++;
+    S.turn < S.players.length ? handoff() : reveal();
+  };
+  a.focus();
+}
+
+function reveal() {
+  const P = S.order[S.r], groups = {};
+  S.answers.forEach(x => (groups[x.key] ||= { label: x.raw, who: [] }).who.push(x.p));
+  const sorted = Object.values(groups).sort((a,b) => b.who.length - a.who.length);
+  const n = S.players.length, top = sorted[0].who.length;
+  S.answers.forEach(x => S.scores[x.p] += groups[x.key].who.length - 1);
+  const verdict = top === n ? "Perfect coordination! 🎯" : top === 1 ? "Total chaos: no two answers matched." : `Focal point: ${esc(sorted[0].label)}`;
+  app.innerHTML = `<div class="card">
+    <p class="meta">Round ${S.r+1} of ${S.order.length}</p>
+    <p class="prompt">${P.q}</p>
+    <p class="meta" style="color:var(--accent)">${verdict}</p>
+    ${sorted.map(g => `<div class="bar ${g.who.length===top&&top>1?"top":""}">
+      <div class="label"><span>${esc(g.label)}</span><small>${g.who.map(esc).join(", ")}</small></div>
+      <div class="track"><div class="fill" data-w="${100*g.who.length/n}"></div></div></div>`).join("")}
+    <p class="note">${P.note}</p>
+    <div class="row"><button id="next">${S.r+1 < S.order.length ? "Next round" : "Final scores"}</button></div></div>`;
+  requestAnimationFrame(() => document.querySelectorAll(".fill").forEach(f => f.style.width = f.dataset.w + "%"));
+  document.getElementById("next").onclick = () => { S.r++; S.r < S.order.length ? startRound() : finish(); };
+}
+
+function finish() {
+  const ranked = Object.entries(S.scores).sort((a,b) => b[1]-a[1]);
+  const max = S.order.length * (S.players.length - 1);
+  const total = ranked.reduce((s,[,v]) => s+v, 0);
+  const sync = Math.round(100 * total / (max * S.players.length || 1));
+  app.innerHTML = `<div class="card">
+    <p class="meta" style="text-align:center">Group sync score</p>
+    <p class="big">${sync}%</p>
+    <p class="meta" style="text-align:center">How often your group thought alike</p>
+    <table>${ranked.map(([p,v],i) => `<tr><td>${i===0?"👑 ":""}${esc(p)}</td><td>${v} pts</td></tr>`).join("")}</table>
+    <div class="row"><button id="again">Play again</button><button class="ghost" id="new">New players</button></div></div>`;
+  document.getElementById("again").onclick = () => {
+    S.players.forEach(p => S.scores[p] = 0);
+    S.order = shuffle(PROMPTS).slice(0, S.rounds); S.r = 0; startRound();
+  };
+  document.getElementById("new").onclick = () => { S.players = []; S.scores = {}; setup(); };
+}
+
+setup();
+</script>
+</body>
+</html>
